@@ -6,6 +6,7 @@ Handles the underlying browser framework
 import json
 import logging
 import urllib
+import urllib.parse
 from datetime import timedelta, datetime
 from urllib.error import HTTPError
 
@@ -14,8 +15,19 @@ import mechanize
 from homeassistant.util import dt as dt_util
 from mechanize import Browser
 
-from .const import ENERGA_MY_METER_DATA_URL, ENERGA_REQUESTS_TIMEOUT, \
-    ENERGA_HISTORICAL_DATA_URL, ENERGA_MY_METER_LOGIN_URL, ENERGA_ACCOUNT_DATA_URL
+from .const import (
+    ENERGA_ACCOUNT_DATA_URL,
+    ENERGA_API_CLIENT_OS,
+    ENERGA_API_LOGIN_URL,
+    ENERGA_API_SESSION_STATUS_URL,
+    ENERGA_BROWSER_USER_AGENT,
+    ENERGA_HISTORICAL_DATA_URL,
+    ENERGA_LOGOUT_URL,
+    ENERGA_MY_METER_DATA_URL,
+    ENERGA_MY_METER_LOGIN_URL,
+    ENERGA_MY_METER_URL,
+    ENERGA_REQUESTS_TIMEOUT,
+)
 from .data import EnergaStatisticsData
 from .errors import (
     EnergaWebsiteLoadingError,
@@ -112,13 +124,40 @@ class EnergaWebsiteConnector:
         """Updates the currently configured browser"""
         self._browser = value
 
-    def authenticate(self, username: str, password: str, browser: Browser = None) -> bool:
+    def authenticate(
+        self,
+        username: str,
+        password: str,
+        browser: Browser = None,
+    ) -> bool:
         """Forces logging the user out & authenticates to the Energa website"""
-        self._browser: Browser = browser if browser else self._prepare_browser()
+        self._browser = browser if browser else self._prepare_browser()
         self._browser.cookiejar.clear()
-        html_result = self._authorize_user(username, password)
-        self._verify_logged_in(html_result)
-        return html_result
+        self._prime_session()
+        try:
+            api_ok = self._authenticate_api(username, password)
+        except (EnergaMyMeterCaptchaRequirementError, EnergaMyMeterAuthorizationError):
+            raise
+        if api_ok:
+            _LOGGER.info(
+                "Energa: sesja przez API mobilne (bez formularza WWW — inne niż logowanie w przeglądarce)."
+            )
+            for html in self._probe_session_pages():
+                if EnergaWebsiteScrapper.is_logged_in(html):
+                    return html
+            return self._open_page(mechanize.Request(url=ENERGA_MY_METER_DATA_URL, method="GET"))
+        _LOGGER.warning(
+            "Energa: API nie utworzyło sesji — przejście na formularz HTML. "
+            "Portal często każe captcha botom (mechanize), mimo że ta sama przeglądarka i te same "
+            "dane logują się normalnie; to nie współdzieli cookies z Home Assistant."
+        )
+        login_html = self._authorize_user(username, password)
+        if EnergaWebsiteScrapper.is_logged_in(login_html):
+            return login_html
+        for html in self._probe_session_pages():
+            if EnergaWebsiteScrapper.is_logged_in(html):
+                return html
+        self._verify_logged_in(login_html)
 
     def disconnect(self):
         """Disconnects from the Energa website"""
@@ -210,21 +249,109 @@ class EnergaWebsiteConnector:
                           ENERGA_HISTORICAL_DATA_URL, meter_id, error)
             raise EnergaWebsiteLoadingError from error
 
-    def _authorize_user(self, username: str, password: str):
-        """Authorize user and return the logged in website. It uses simple POST form request"""
-        login_page = self._open_page(ENERGA_MY_METER_LOGIN_URL)
-
-        token = EnergaWebsiteScrapper.get_xrf_token(login_page)
-        request = mechanize.Request(url=ENERGA_MY_METER_LOGIN_URL, method='POST', data={
-            'selectedForm': 1,
-            'save': 'save',
-            '_antixsrf': token,
-            'clientOS': 'web',
-            'j_username': username,
-            'j_password': password,
-            'rememberMe': 'on',
-            'loginNow': 'zaloguj się'
+    def _authenticate_api(self, username: str, password: str) -> bool:
+        """Login via mobile-style API (usually avoids HTML captcha)."""
+        query = urllib.parse.urlencode({
+            "username": username,
+            "password": password,
+            "clientOS": ENERGA_API_CLIENT_OS,
         })
+        url = f"{ENERGA_API_LOGIN_URL}?{query}"
+        try:
+            response = self._browser.open(url, timeout=ENERGA_REQUESTS_TIMEOUT)
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        except (HTTPError, urllib.error.URLError, json.JSONDecodeError, ValueError) as error:
+            _LOGGER.debug("Energa API login transport error: %s", error)
+            return False
+
+        if payload.get("success"):
+            _LOGGER.debug("Energa API login succeeded")
+            return self._api_session_active()
+
+        error_code = (payload.get("error") or "").lower()
+        _LOGGER.debug("Energa API login failed: %s", payload)
+        if "captcha" in error_code:
+            raise EnergaMyMeterCaptchaRequirementError
+        if error_code in {"error.login.password", "error.login.username", "error.login"}:
+            raise EnergaMyMeterAuthorizationError
+        return False
+
+    def _api_session_active(self) -> bool:
+        try:
+            response = self._browser.open(
+                ENERGA_API_SESSION_STATUS_URL,
+                timeout=ENERGA_REQUESTS_TIMEOUT,
+            )
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        except (HTTPError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+            return False
+        if not payload.get("success"):
+            return False
+        response_body = payload.get("response") or {}
+        return bool(response_body.get("active"))
+
+    def _probe_session_pages(self):
+        """Pages that may reflect an authenticated session after login POST."""
+        for url in (ENERGA_MY_METER_DATA_URL, ENERGA_ACCOUNT_DATA_URL):
+            yield self._open_page(mechanize.Request(url=url, method="GET"))
+
+    def _authorize_user(self, username: str, password: str, captcha: str | None = None):
+        """Log in via mechanize form when possible (falls back to manual POST)."""
+        response = self._browser.open(ENERGA_MY_METER_LOGIN_URL, timeout=ENERGA_REQUESTS_TIMEOUT)
+        login_html = self._parse_response(response.read())
+        if EnergaWebsiteScrapper.is_error_shown(html=login_html):
+            raise EnergaMyMeterWebsiteError
+
+        login_form = None
+        for form in self._browser.forms():
+            if form.attrs.get("id") == "loginForm":
+                login_form = form
+                break
+
+        if login_form is not None:
+            self._browser.form = login_form
+            self._browser.form["j_username"] = username
+            self._browser.form["j_password"] = password
+            try:
+                self._browser.form["rememberMe"] = ["on"]
+            except Exception:
+                pass
+            if captcha:
+                self._apply_captcha_to_form(captcha)
+            submit_response = self._browser.submit(name="loginNow")
+            return self._parse_response(submit_response.read())
+
+        return self._authorize_user_manual(username, password, login_html, captcha)
+
+    def _apply_captcha_to_form(self, captcha: str) -> None:
+        for control in self._browser.form.controls:
+            name = (control.name or "").lower()
+            if "captcha" in name:
+                self._browser.form[control.name] = captcha
+
+    def _authorize_user_manual(
+        self,
+        username: str,
+        password: str,
+        login_page,
+        captcha: str | None = None,
+    ):
+        token = EnergaWebsiteScrapper.get_xrf_token(login_page)
+        post_data = {
+            "selectedForm": 1,
+            "save": "save",
+            "_antixsrf": token,
+            "clientOS": "web",
+            "j_username": username,
+            "j_password": password,
+            "rememberMe": "on",
+            "loginNow": "zaloguj się",
+        }
+        if captcha:
+            post_data["j_captcha"] = captcha
+        request = mechanize.Request(url=ENERGA_MY_METER_LOGIN_URL, method="POST", data=post_data)
+        request.add_header("Referer", ENERGA_MY_METER_LOGIN_URL)
+        request.add_header("Origin", ENERGA_MY_METER_URL)
         return self._open_page(request)
 
     def open_home_page(self, meter_id: int | None = None, ppe: int | None = None):
@@ -274,19 +401,46 @@ class EnergaWebsiteConnector:
         if html_result is None:
             raise EnergaWebsiteLoadingError
 
+        if EnergaWebsiteScrapper.is_logged_in(html_result):
+            return
+
+        page_title = EnergaWebsiteScrapper.get_page_title(html_result)
+        portal_message = EnergaWebsiteScrapper.get_visible_error_message(html_result)
+
         if EnergaWebsiteScrapper.is_captcha_shown(html_result):
+            _LOGGER.warning(
+                "Energa login requires captcha (title=%s). "
+                "Logowanie w przeglądarce nie współdzieli sesji z Home Assistant. "
+                "Po wielu próbach logowania z IP serwera HA portal często blokuje ruch "
+                "botów — odczekaj ok. 30–60 min i unikaj częstego przeładowywania integracji.",
+                page_title,
+            )
             raise EnergaMyMeterCaptchaRequirementError
 
-        if not EnergaWebsiteScrapper.is_logged_in(html_result):
-            raise EnergaMyMeterAuthorizationError
+        _LOGGER.warning(
+            "Energa login verification failed (title=%s, captcha=%s, message=%s)",
+            page_title,
+            EnergaWebsiteScrapper.is_captcha_shown(html_result),
+            portal_message,
+        )
+        raise EnergaMyMeterAuthorizationError
 
     @staticmethod
     def _parse_response(html_response):
         """Parses the HTML response"""
+        if isinstance(html_response, bytes):
+            html_response = html_response.decode("utf-8", errors="replace")
         return lxml.html.fromstring(html_response)
 
-    @staticmethod
-    def _prepare_browser() -> Browser:
+    def _prime_session(self) -> None:
+        """Best-effort logout before login to start from a clean server session."""
+        try:
+            request = mechanize.Request(url=ENERGA_LOGOUT_URL, method="GET")
+            self._browser.open(request, timeout=ENERGA_REQUESTS_TIMEOUT)
+        except (HTTPError, urllib.error.URLError, Exception) as error:
+            _LOGGER.debug("Energa pre-login logout ignored: %s", error)
+
+    def _prepare_browser(self) -> Browser:
         """Prepares a new browser for Energa calls"""
         browser: Browser = Browser()
         browser.set_handle_robots(False)
@@ -294,4 +448,13 @@ class EnergaWebsiteConnector:
         browser.set_handle_refresh(False)
         browser.set_handle_redirect(True)
         browser.set_ca_data(cadata=ENERGA_CA_CERTIFICATES)
+        browser.addheaders = [
+            ('User-Agent', ENERGA_BROWSER_USER_AGENT),
+            (
+                'Accept',
+                'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,'
+                'image/webp,*/*;q=0.8',
+            ),
+            ('Accept-Language', 'pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7'),
+        ]
         return browser

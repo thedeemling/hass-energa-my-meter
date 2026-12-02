@@ -138,21 +138,78 @@ class EnergaWebsiteScrapper:
 
     @staticmethod
     def is_captcha_shown(html) -> bool:
-        """Returns true if the user is required to fill captcha"""
-        captcha_image = html.xpath('//img[@name="captcha"]')
-        return captcha_image is not None and len(captcha_image) > 0
+        """True when the login flow requires solving a captcha."""
+        captcha_inputs = html.xpath(
+            '//input[contains(@name, "captcha") or contains(@id, "captcha")]'
+        )
+        if captcha_inputs:
+            return True
+        captcha_images = html.xpath('//img[@name="captcha"]')
+        if not captcha_images:
+            return False
+        # Captcha applies to the login challenge, not unrelated assets on data pages.
+        return bool(
+            html.xpath('//form[@id="loginForm"]//img[@name="captcha"]')
+            or html.xpath('//div[@id="loginGroupForm"]//img[@name="captcha"]')
+        )
 
     @staticmethod
-    def is_error_shown(html) -> str | None:
-        """Returns true if the user is required to fill captcha"""
-        error_details = html.xpath('//div[@id="errorDetails"]')
-        return error_details is not None and len(error_details) > 0
+    def is_error_shown(html) -> bool:
+        """True when the portal shows a visible error (not hidden debug stack traces)."""
+        for node in html.xpath('//div[@id="errorDetails"]'):
+            style = (node.get("style") or "").replace(" ", "").lower()
+            if "display:none" in style:
+                continue
+            if "".join(node.itertext()).strip():
+                return True
+        for node in html.xpath('//div[contains(@class, "errorGeneral")]'):
+            if "".join(node.itertext()).strip():
+                return True
+        return False
+
+    @staticmethod
+    def get_page_title(html) -> str:
+        title = html.xpath("string(//title)") or ""
+        if isinstance(title, bytes):
+            title = title.decode("utf-8", errors="replace")
+        return str(title).strip()
+
+    @staticmethod
+    def is_error_title(title: str) -> bool:
+        lowered = title.lower()
+        return "błąd" in lowered or "blad" in lowered or lowered.startswith("error")
+
+    @staticmethod
+    def get_visible_error_message(html) -> str | None:
+        messages: list[str] = []
+        for node in html.xpath('//div[contains(@class, "errorGeneral")]'):
+            text = "".join(node.itertext()).strip()
+            if text:
+                messages.append(text)
+        for node in html.xpath('//div[@class="loginText"]'):
+            text = "".join(node.itertext()).strip()
+            if text and len(text) < 500:
+                messages.append(text)
+        return " | ".join(messages) if messages else None
 
     @staticmethod
     def is_logged_in(html) -> bool:
-        """Returns true if the user is logged in"""
-        login_form = html.xpath('//form[@id="loginForm"]')
-        return login_form is None or len(login_form) == 0
+        """True when the HTML looks like an authenticated portal view."""
+        if html.xpath('//div[@class="detailsInfo"]'):
+            return True
+        if html.xpath('//form[@name="meterSelectForm"]'):
+            return True
+        if html.xpath('//div[@id="content"]/table/tbody/tr//div[@title="Edytuj"]'):
+            return True
+        if html.xpath('//*[@id="redirectDiv"] | //*[@id="redirectSpan"]'):
+            return False
+        title = EnergaWebsiteScrapper.get_page_title(html)
+        lowered = title.lower()
+        if "logowanie" in lowered or lowered.startswith("login"):
+            return False
+        if EnergaWebsiteScrapper.is_error_title(title):
+            return False
+        return False
 
     @staticmethod
     def get_xrf_token(html) -> str:

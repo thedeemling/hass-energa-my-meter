@@ -49,6 +49,15 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._options: dict[str, Any] = {}
 
+    async def _async_energa_login(
+        self, username: str, password: str
+    ) -> EnergaMyMeterClient:
+        energa = EnergaMyMeterClient()
+        await self.hass.async_add_executor_job(
+            energa.open_connection, username, password
+        )
+        return energa
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
@@ -91,14 +100,11 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: Dict[str, str] = {}
 
         if user_input is not None:
-            energa = EnergaMyMeterClient()
             try:
-                await self.hass.async_add_executor_job(
-                    energa.open_connection,
+                energa = await self._async_energa_login(
                     user_input[CONF_USERNAME],
-                    user_input[CONF_PASSWORD]
+                    user_input[CONF_PASSWORD],
                 )
-                # noinspection PyTypeChecker
                 await self.hass.async_add_executor_job(energa.disconnect)
             except RuntimeError as error:
                 _LOGGER.error('An unknown error occurred: {%s}', error)
@@ -117,16 +123,109 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 self._data = {
                     CONF_USERNAME: user_input[CONF_USERNAME],
-                    CONF_PASSWORD: user_input[CONF_PASSWORD]
+                    CONF_PASSWORD: user_input[CONF_PASSWORD],
                 }
                 return await self.async_step_meter()
 
         schema = vol.Schema({
             vol.Required(CONF_USERNAME): cv.string,
-            vol.Required(CONF_PASSWORD): cv.string
+            vol.Required(CONF_PASSWORD): cv.string,
         })
 
-        return self.async_show_form(step_id=CONFIG_FLOW_STEP_USER, data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id=CONFIG_FLOW_STEP_USER,
+            data_schema=schema,
+            errors=errors,
+        )
+
+    async def async_step_reauth(self, entry_data: dict[str, Any] | None = None):
+        """Re-authenticate after session expiry or invalid password."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """Ask for password and reload the entry after successful login."""
+        errors: Dict[str, str] = {}
+        reauth_entry = self._get_reauth_entry()
+
+        if user_input is not None:
+            try:
+                energa = await self._async_energa_login(
+                    reauth_entry.data[CONF_USERNAME],
+                    user_input[CONF_PASSWORD],
+                )
+                await self.hass.async_add_executor_job(energa.disconnect)
+            except EnergaMyMeterAuthorizationError:
+                errors["base"] = CONFIG_FLOW_UNAUTHORIZED_ERROR
+            except EnergaMyMeterCaptchaRequirementError:
+                errors["base"] = CONFIG_FLOW_CAPTCHA_ERROR
+            except EnergaMyMeterWebsiteError:
+                errors["base"] = CONFIG_FLOW_WEBSITE_ERROR
+            except (RuntimeError, EnergaWebsiteLoadingError):
+                errors["base"] = CONFIG_FLOW_UNKNOWN_ERROR
+            else:
+                updated = {**reauth_entry.data, CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                return self.async_update_reload_and_abort(
+                    reauth_entry,
+                    data=updated,
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({
+                vol.Required(CONF_PASSWORD): cv.string,
+            }),
+            errors=errors,
+            description_placeholders={
+                "username": reauth_entry.data[CONF_USERNAME],
+            },
+        )
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Update credentials from the integration menu."""
+        errors: Dict[str, str] = {}
+        reconfigure_entry = self._get_reconfigure_entry()
+
+        if user_input is not None:
+            try:
+                energa = await self._async_energa_login(
+                    user_input[CONF_USERNAME],
+                    user_input[CONF_PASSWORD],
+                )
+                await self.hass.async_add_executor_job(energa.disconnect)
+            except EnergaMyMeterAuthorizationError:
+                errors["base"] = CONFIG_FLOW_UNAUTHORIZED_ERROR
+            except EnergaMyMeterCaptchaRequirementError:
+                errors["base"] = CONFIG_FLOW_CAPTCHA_ERROR
+            except EnergaMyMeterWebsiteError:
+                errors["base"] = CONFIG_FLOW_WEBSITE_ERROR
+            except (RuntimeError, EnergaWebsiteLoadingError):
+                errors["base"] = CONFIG_FLOW_UNKNOWN_ERROR
+            else:
+                await self.async_set_unique_id(
+                    f'energa{user_input[CONF_USERNAME]}.{reconfigure_entry.data[CONF_SELECTED_METER_NUMBER]}'
+                )
+                self._abort_if_unique_id_mismatch()
+                new_data = {
+                    **reconfigure_entry.data,
+                    CONF_USERNAME: user_input[CONF_USERNAME],
+                    CONF_PASSWORD: user_input[CONF_PASSWORD],
+                }
+                return self.async_update_reload_and_abort(
+                    reconfigure_entry,
+                    data=new_data,
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema({
+                vol.Required(
+                    CONF_USERNAME,
+                    default=reconfigure_entry.data[CONF_USERNAME],
+                ): cv.string,
+                vol.Required(CONF_PASSWORD): cv.string,
+            }),
+            errors=errors,
+        )
 
     async def async_step_meter(self, user_input=None):
         """Allow the user to select the meter"""
@@ -159,7 +258,7 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.hass.async_add_executor_job(
                 energa.open_connection,
                 self._data[CONF_USERNAME],
-                self._data[CONF_PASSWORD]
+                self._data[CONF_PASSWORD],
             )
 
             # noinspection PyTypeChecker
@@ -223,7 +322,7 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.hass.async_add_executor_job(
                     energa.open_connection,
                     self._data[CONF_USERNAME],
-                    self._data[CONF_PASSWORD]
+                    self._data[CONF_PASSWORD],
                 )
                 zones = await self.hass.async_add_executor_job(
                     energa.get_supported_zones,
@@ -299,7 +398,7 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
                 step_id=CONFIG_FLOW_STEP_STATISTICS, data_schema=schema, errors=errors,
                 description_placeholders={
                     'firstStatistic': first_date.strftime('%Y/%m/%d') if first_date else '',
-                    'fistStatisticDaysDifference': difference
+                    'fistStatisticDaysDifference': difference if difference is not None else '',
                 })
 
 
