@@ -5,13 +5,28 @@
       "unauthorized": "Could not log in with provided credentials",
       "no_supported_meters": "There are no supported meters on the Energa website!",
       "already_configured": "This Energa account is already configured",
-      "captcha_error": "A Captcha challenge is shown to the user. Try to log into the Energa and finish the challenge or try again later.",
+      "captcha_error": "Energa requires Captcha for logins from the Home Assistant IP. Browser login does not share a session with HA. Wait about 30–60 minutes without reloading the integration, then try again.",
       "website_error": "Energa website is currently unavailable. Please try again later."
     },
     "step": {
+      "reauth_confirm": {
+        "title": "Re-authentication",
+        "description": "Your Energa session expired or the password is invalid. Enter the password for {username}.",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure",
+        "description": "Update your credentials for https://mojlicznik.energa-operator.pl/.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      },
       "user": {
         "title": "Authentication",
-        "description": "Please enter your credentials to the https://mojlicznik.energa-operator.pl/ site",
+        "description": "Please enter your credentials to the https://mojlicznik.energa-operator.pl/ site.",
         "data": {
           "username": "Username",
           "password": "Password"

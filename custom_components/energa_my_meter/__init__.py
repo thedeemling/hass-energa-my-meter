@@ -8,7 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_SCAN_INTERVAL, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady, PlatformNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, PlatformNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -16,7 +16,13 @@ from .common import async_config_entry_by_username
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN, CONF_SELECTED_METER_ID, \
     CONF_SELECTED_METER_NUMBER, CONF_SELECTED_ZONES, CONF_SELECTED_MODES, \
     CONF_NUMBER_OF_DAYS_TO_LOAD, PREVIOUS_DAYS_NUMBER_TO_BE_LOADED, CONF_SELECTED_METER_PPE, CONF_SELECTED_METER_NAME
-from .energa.errors import EnergaMyMeterAuthorizationError, EnergaWebsiteLoadingError
+from .energa.errors import (
+    EnergaClientError,
+    EnergaMyMeterAuthorizationError,
+    EnergaMyMeterCaptchaRequirementError,
+    EnergaMyMeterWebsiteError,
+    EnergaWebsiteLoadingError,
+)
 from .hass_integration.energa_coordinator import EnergaCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,12 +43,39 @@ CONFIG_SCHEMA = vol.Schema({DOMAIN: [vol.Any(
 
 PLATFORMS = [Platform.SENSOR]
 
+_SETUP_FALLBACK = (
+    "Nie udało się pobrać danych z Energa Mój Licznik. "
+    "Sprawdź logi (custom_components.energa_my_meter)."
+)
+
+
+def _raise_from_energa_error(exc: BaseException) -> None:
+    """Map Energa errors to HA config entry exceptions with a readable reason."""
+    if isinstance(exc, EnergaMyMeterAuthorizationError):
+        raise ConfigEntryAuthFailed(
+            "Nie udało się zalogować — sprawdź login i hasło lub użyj ponownej autoryzacji."
+        ) from exc
+    if isinstance(exc, EnergaMyMeterCaptchaRequirementError):
+        raise ConfigEntryAuthFailed(
+            "Energa wymaga Captcha przy logowaniu HTML. Wyłącz integrację na ~30 min "
+            "lub użyj ponownej autoryzacji po aktualizacji integracji (logowanie API)."
+        ) from exc
+    if isinstance(exc, EnergaMyMeterWebsiteError):
+        raise ConfigEntryNotReady(
+            "Strona Mój Licznik zgłasza błąd — spróbuj ponownie później."
+        ) from exc
+    if isinstance(exc, EnergaWebsiteLoadingError):
+        raise ConfigEntryNotReady(str(exc) or _SETUP_FALLBACK) from exc
+    if isinstance(exc, EnergaClientError):
+        raise ConfigEntryNotReady(str(exc) or _SETUP_FALLBACK) from exc
+    message = str(exc).strip() if exc else ""
+    raise ConfigEntryNotReady(message or _SETUP_FALLBACK) from exc
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the component from YAML configuration."""
     if DOMAIN not in hass.data:
         hass.data[DOMAIN] = {}
-
     for energa_config in config.get(DOMAIN, []):
         already_configured: ConfigEntry = async_config_entry_by_username(hass, energa_config[CONF_USERNAME],
                                                                          energa_config[CONF_SELECTED_METER_NUMBER])
@@ -83,13 +116,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.set_stats_skipping(False)
     except EnergaWebsiteLoadingError as error:
         _LOGGER.debug("Energa loading error: {%s}", error)
-        raise PlatformNotReady from error
+        raise PlatformNotReady(str(error) or _SETUP_FALLBACK) from error
     except EnergaMyMeterAuthorizationError as error:
         _LOGGER.warning("Could not log into Energa My Meter: {%s}", error)
-        raise ConfigEntryNotReady from error
+        raise ConfigEntryAuthFailed(
+            "Nie udało się zalogować — sprawdź login i hasło lub użyj ponownej autoryzacji."
+        ) from error
+    except (
+        EnergaMyMeterCaptchaRequirementError,
+        EnergaMyMeterWebsiteError,
+        EnergaClientError,
+    ) as error:
+        _LOGGER.warning("Energa My Meter setup error: {%s}", error)
+        _raise_from_energa_error(error)
 
     if not coordinator.last_update_success:
-        raise ConfigEntryNotReady
+        exc = coordinator.last_exception
+        _LOGGER.error("Energa My Meter coordinator refresh failed: %s", exc)
+        if exc is not None:
+            _raise_from_energa_error(exc)
+        raise ConfigEntryNotReady(_SETUP_FALLBACK)
 
     hass_data["unsub_options_update_listener"] = entry.add_update_listener(options_update_listener)
     hass_data[CONF_SELECTED_METER_NAME] = coordinator.get_data().get('meter_name')

@@ -5,10 +5,25 @@
       "unauthorized": "Nie udało się zalogować przy użyciu podanego użytkownika i hasła.",
       "no_supported_meters": "Nie udało się odnaleźć wspieranych liczników na stronie Energa Mój Licznik!",
       "already_configured": "To konto zostało już skonfigurowane",
-      "captcha_error": "Użytkownik nie może się zalogować przez wyzwanie Captcha. Spróbuj samodzielnie się zalogować w swojej przeglądarce lub spróbuj ponownie później.",
+      "captcha_error": "Portal wymaga Captcha przy logowaniu z IP Home Assistanta. Logowanie w przeglądarce nie udostępnia sesji HA. Odczekaj ok. 30–60 min (bez przeładowań integracji) i spróbuj ponownie.",
       "website_error": "Strona Mój Licznik jest aktualnie niedostępna. Spróbuj ponownie później."
     },
     "step": {
+      "reauth_confirm": {
+        "title": "Ponowna autoryzacja",
+        "description": "Sesja na stronie Energa wygasła lub hasło jest nieprawidłowe. Podaj hasło dla użytkownika {username}.",
+        "data": {
+          "password": "Hasło"
+        }
+      },
+      "reconfigure": {
+        "title": "Ponowna konfiguracja",
+        "description": "Zaktualizuj dane logowania do https://mojlicznik.energa-operator.pl/.",
+        "data": {
+          "username": "Użytkownik",
+          "password": "Hasło"
+        }
+      },
       "user": {
         "title": "Autoryzacja",
         "description": "Podaj dane, którymi logujesz się na stronie https://mojlicznik.energa-operator.pl/",
