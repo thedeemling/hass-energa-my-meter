@@ -31,6 +31,7 @@ from .const import (
     CONF_SELECTED_METER_PPE, CONF_SELECTED_METER_NAME, CONFIG_FLOW_WEBSITE_ERROR,
 )
 from .energa.client import EnergaMyMeterClient
+from .energa.const import ENERGA_MY_METER_URL
 from .energa.errors import (
     EnergaMyMeterAuthorizationError,
     EnergaNoSuitableMetersFoundError,
@@ -126,7 +127,10 @@ class EnergaConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Required(CONF_PASSWORD): cv.string
         })
 
-        return self.async_show_form(step_id=CONFIG_FLOW_STEP_USER, data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id=CONFIG_FLOW_STEP_USER, data_schema=schema, errors=errors,
+            description_placeholders={'url': ENERGA_MY_METER_URL}
+        )
 
     async def async_step_meter(self, user_input=None):
         """Allow the user to select the meter"""

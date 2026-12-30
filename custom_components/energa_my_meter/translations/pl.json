@@ -11,7 +11,7 @@
     "step": {
       "user": {
         "title": "Autoryzacja",
-        "description": "Podaj dane, którymi logujesz się na stronie https://mojlicznik.energa-operator.pl/",
+        "description": "Podaj dane, którymi logujesz się na stronie {url}",
         "data": {
           "username": "Użytkownik",
           "password": "Hasło"
@@ -26,7 +26,7 @@
       },
       "statistics": {
         "title": "Ustawienia statystyk",
-        "description": "Ten etap konfiguracji dotyczy ustawień statystyk - wyświetlania zużycia energii z podziałem na godziny.\nWybierz, które strefy chciałbyś monitorować i podaj liczbę dni danych historycznych, które należy załadować podczas inicjalizacji (starszych danych nie będzie można doczytać po skonfigurowaniu).\nPierwsza odnaleziona statystyka pochodzi z dnia { firstStatistic } - { fistStatisticDaysDifference } dni temu.",
+        "description": "Ten etap konfiguracji dotyczy ustawień statystyk - wyświetlania zużycia energii z podziałem na godziny.\nWybierz, które strefy chciałbyś monitorować i podaj liczbę dni danych historycznych, które należy załadować podczas inicjalizacji (starszych danych nie będzie można doczytać po skonfigurowaniu).\nPierwsza odnaleziona statystyka pochodzi z dnia {firstStatistic} - {fistStatisticDaysDifference} dni temu.",
         "data": {
           "selected_zones": "Wybrane strefy",
           "selected_modes": "Wybrane tryby",
