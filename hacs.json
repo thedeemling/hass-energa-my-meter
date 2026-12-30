@@ -1,4 +1,8 @@
 {
   "name": "Mój licznik - Energa operator",
-  "country": ["PL", "GB"]
+  "country": [
+    "PL",
+    "GB"
+  ],
+  "homeassistant": "2025.11.0"
 }
