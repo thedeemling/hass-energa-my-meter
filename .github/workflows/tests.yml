@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: locked
+            python: "3.13"
+          - name: latest
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+
+      - name: Install locked dependencies
+        if: matrix.name == 'locked'
+        run: uv sync --frozen --extra dev
+
+      - name: Install latest Home Assistant
+        if: matrix.name == 'latest'
+        run: |
+          uv venv
+          uv pip install pytest-homeassistant-custom-component
+          constraints=$(uv run --no-project python -c 'import homeassistant, os; print(os.path.join(os.path.dirname(homeassistant.__file__), "package_constraints.txt"))')
+          uv pip install -r pyproject.toml --extra dev -c "$constraints"
+
+      - name: Run tests
+        run: uv run --no-sync pytest --asyncio-mode=auto -v
